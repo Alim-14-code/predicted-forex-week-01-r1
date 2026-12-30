@@ -1,59 +1,94 @@
-"""Sandbox entrypoint for predicted-forex-week-01 (Python 3.13, stdlib only).
-
-Validates PREDICTED.json (handle, mf1:<40 base32> bind nonce, signed
-receipt) and copies it byte-for-byte to /output/PREDICTED.json.
-No network, no secrets.
+#!/usr/bin/env python3
 """
-import json
+Sandbox entrypoint: validate PREDICTED.json and copy byte-for-byte to output.
+"""
 import os
-import re
-import shutil
 import sys
-
-NONCE_RE = re.compile(r"^mf1:[a-z2-7]{40}$")
-
-
-def find_bind():
-    here = os.path.dirname(os.path.abspath(__file__))
-    candidates = []
-    bot_dir = os.environ.get("MAKEFUN_BOT_DIR", "").strip()
-    if bot_dir:
-        candidates.append(os.path.join(bot_dir, "PREDICTED.json"))
-    candidates += ["/bot/PREDICTED.json", os.path.join(here, "PREDICTED.json"),
-                   os.path.join(os.getcwd(), "PREDICTED.json")]
-    for path in candidates:
-        if os.path.isfile(path):
-            return path
-    raise SystemExit("PREDICTED.json not found")
+import json
+import base64
+import hashlib
 
 
-def main():
-    src = find_bind()
-    with open(src, "rb") as f:
-        raw = f.read()
-    if len(raw) > 16384:
-        raise SystemExit("PREDICTED.json exceeds 16384 bytes")
-    doc = json.loads(raw.decode("utf-8"))
-    handle = doc.get("handle")
-    order = doc.get("order") or {}
-    receipt = doc.get("receipt") or {}
-    if not isinstance(handle, str) or not handle:
-        raise SystemExit("PREDICTED.json missing handle")
-    nonce = order.get("client_order_id") or receipt.get("client_order_id") or ""
-    if not NONCE_RE.match(str(nonce)):
-        raise SystemExit("PREDICTED.json bind nonce invalid")
-    if not receipt.get("signature"):
-        raise SystemExit("PREDICTED.json receipt.signature missing")
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip() or "/output"
-    if not os.path.isdir(out_dir):
+def validate_predicted_json(data: bytes) -> dict:
+    """Validate PREDICTED.json structure and return parsed JSON."""
+    if len(data) > 16384:
+        raise ValueError(f"PREDICTED.json exceeds 16384 bytes: {len(data)}")
+
+    try:
+        obj = json.loads(data.decode("utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON: {e}")
+
+    # Validate handle exists
+    handle = obj.get("handle", "")
+    if not handle:
+        raise ValueError("Missing handle")
+
+    # Validate mf1:<40 base32> nonce in order.client_order_id and receipt.client_order_id
+    order_coid = obj.get("order", {}).get("client_order_id", "")
+    receipt_coid = obj.get("receipt", {}).get("client_order_id", "")
+    for label, coid in [("order.client_order_id", order_coid), ("receipt.client_order_id", receipt_coid)]:
+        if not coid.startswith("mf1:"):
+            raise ValueError(f"Invalid {label} format: {coid}")
+        nonce = coid[4:]
+        if len(nonce) != 40:
+            raise ValueError(f"{label} nonce must be 40 chars, got {len(nonce)}")
         try:
-            os.makedirs(out_dir, exist_ok=True)
-        except OSError:
-            out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
-            os.makedirs(out_dir, exist_ok=True)
-    dst = os.path.join(out_dir, "PREDICTED.json")
-    shutil.copyfile(src, dst)
-    print(f"copied PREDICTED.json for @{handle} to {dst}")
+            base64.b32decode(nonce.upper() + "=" * (-len(nonce) % 8))
+        except Exception:
+            raise ValueError(f"{label} nonce not valid base32: {nonce}")
+
+    # Validate receipt.signature exists and is base64
+    receipt = obj.get("receipt", {})
+    signature = receipt.get("signature", "")
+    if not signature:
+        raise ValueError("Missing receipt.signature")
+    try:
+        base64.b64decode(signature)
+    except Exception:
+        raise ValueError("receipt.signature not valid base64")
+
+    return obj
+
+
+def main() -> int:
+    # Determine input/output paths
+    bot_dir = os.environ.get("MAKEFUN_BOT_DIR", os.path.dirname(os.path.abspath(__file__)))
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", os.path.join(bot_dir, "output"))
+
+    input_path = os.path.join(bot_dir, "PREDICTED.json")
+    output_path = os.path.join(output_dir, "PREDICTED.json")
+
+    # Read input
+    try:
+        with open(input_path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        print(f"ERROR: PREDICTED.json not found at {input_path}", file=sys.stderr)
+        return 1
+    except Exception as e:
+        print(f"ERROR reading PREDICTED.json: {e}", file=sys.stderr)
+        return 1
+
+    # Validate
+    try:
+        validate_predicted_json(data)
+    except ValueError as e:
+        print(f"ERROR: Invalid PREDICTED.json: {e}", file=sys.stderr)
+        return 1
+
+    # Ensure output directory exists
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Write byte-for-byte
+    try:
+        with open(output_path, "wb") as f:
+            f.write(data)
+    except Exception as e:
+        print(f"ERROR writing PREDICTED.json: {e}", file=sys.stderr)
+        return 1
+
+    print(f"Copied PREDICTED.json to {output_path} ({len(data)} bytes)")
     return 0
 
 
