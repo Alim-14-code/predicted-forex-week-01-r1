@@ -176,6 +176,7 @@ def place_order(ct_api_key: str, race_commit8: str, seq: int,
     payload = {
         "client_order_id": client_order_id,
         "symbol": symbol,
+        "asset_class": "fx",
         "side": side,
         "type": "market",
         "qty": f"{qty:.2f}",
